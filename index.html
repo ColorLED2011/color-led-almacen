@@ -142,6 +142,14 @@ html,body{height:100%;background:var(--bg);color:var(--text)}
     </div>
     <button class="btn btn-primary" onclick="saveConfig()">Guardar y continuar</button>
     <div id="cfg-status" style="font-size:12px;color:var(--sub);text-align:center"></div>
+
+    <div class="card" style="display:flex;flex-direction:column;gap:8px">
+      <div style="font-size:14px;font-weight:800">🔔 Notificaciones</div>
+      <div style="font-size:11px;color:var(--sub)">Avisan de recepciones, entregas y conteos nuevos (lun-vie 8:00-5:30 pm, sáb 8:00-3:00 pm).</div>
+      <button class="btn btn-outline" onclick="activarPush()">Activar</button>
+      <button class="btn btn-outline" onclick="pruebaPush()">Enviar notificación de prueba</button>
+      <div id="push-status" style="font-size:12px;color:var(--sub)"></div>
+    </div>
   </div>
 
   <!-- INICIO: elegir Entregas o Recepciones -->
@@ -1202,6 +1210,49 @@ document.getElementById('count-qty').addEventListener('keydown', e => {
   if (e.key === 'Escape') closeCountModal();
 });
 
+/* ── Notificaciones push + número rojo en el ícono ── */
+const pushMsg = t => { document.getElementById('push-status').textContent = t; };
+
+async function pushSub() {
+  const reg = await navigator.serviceWorker.ready;
+  return { reg, sub: await reg.pushManager.getSubscription() };
+}
+
+async function activarPush() {
+  /* En iPhone, PushManager solo existe si la app se agregó a la pantalla de inicio. */
+  if (!('PushManager' in window)) {
+    return pushMsg(/iphone|ipad/i.test(navigator.userAgent)
+      ? 'En iPhone: abre esta página en Safari, toca Compartir → "Agregar a pantalla de inicio", abre la app desde ese ícono y toca Activar otra vez.'
+      : 'Este navegador no permite notificaciones.');
+  }
+  try {
+    if (await Notification.requestPermission() !== 'granted') return pushMsg('Permiso denegado. Actívalo en los ajustes del teléfono para esta app.');
+    const { reg, sub: old } = await pushSub();
+    const { key } = await apiFetch('/push/key');
+    const sub = old || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)) });
+    await apiFetch('/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+    pushMsg('✅ Notificaciones activadas en este teléfono.');
+  } catch (e) { pushMsg('⚠️ ' + e.message); }
+}
+
+async function pruebaPush() {
+  try {
+    const { sub } = 'PushManager' in window ? await pushSub() : {};
+    if (!sub) return pushMsg('Primero toca Activar.');
+    await apiFetch('/push/test', { method: 'POST', body: { endpoint: sub.endpoint } });
+    pushMsg('📨 Enviada. Debe llegarte en unos segundos.');
+  } catch (e) { pushMsg('⚠️ ' + e.message); }
+}
+
+async function actualizarBadge() {
+  if (!CONFIG || !navigator.setAppBadge) return;
+  try {
+    const { count } = await apiFetch('/push/count');
+    if (count) navigator.setAppBadge(count); else navigator.clearAppBadge();
+  } catch (_e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) actualizarBadge(); });
+
 (function init() {
   if (CONFIG && CONFIG.operatorName) {
     /* El Worker/API Key siempre se toman de las constantes fijas,
@@ -1213,6 +1264,7 @@ document.getElementById('count-qty').addEventListener('keydown', e => {
     goTo('scr-home');
     pingWorker();
     flushQueue();
+    actualizarBadge();
   } else {
     goTo('scr-config');
   }
